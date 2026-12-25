@@ -19,7 +19,7 @@ from app import storage
 from app.subtitles import parse_subtitles, video_id, translated_srt, is_music_only, without_music_lines, normalize_timings, render_srt
 from app.translation import translate
 from app import translation
-from app.rate_limits import limits as translation_limits
+from app.rate_limits import GeminiRateLimitError, limits as translation_limits, record_cooldown
 from app import public
 from app import media_api
 from app.captions import CaptionError, retrieve_captions
@@ -32,6 +32,8 @@ tasks = set()
 job_tasks = {}
 CHUNK_TIMEOUT = 165
 CHUNK_SIZE = 24
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_INITIAL_DELAY = 15
 
 
 @asynccontextmanager
@@ -88,6 +90,7 @@ async def worker(job):
     job['translation_start_completed'] = len(job['translated'])
     job['error'] = ''
     job['phase'] = 'translating'
+    rate_limit_failures = 0
     try:
         cues = job['cues']
         # Recover both old 12-cue caches and current batches before regrouping.
@@ -114,14 +117,30 @@ async def worker(job):
                 storage.save_cache(translation.cache_key(chunk, context, model) + ':partial', completed)
             try:
                 result = await asyncio.wait_for(translate(chunk, context), timeout=CHUNK_TIMEOUT)
-            except translation.TemporaryTranslationError:
+            except (GeminiRateLimitError, translation.TemporaryTranslationError) as exc:
+                # A repair may already have cached some cues from this batch.
+                restored, _ = translation.restore_cached(chunk, context, model)
+                for cue_id, text in restored.items():
+                    job['translated'].setdefault(cue_id, text)
+                reason = None
                 delay = 60
-                job.update(phase='retrying', retry_at=time.monotonic() + delay)
+                if isinstance(exc, GeminiRateLimitError):
+                    reason = 'rate_limit'
+                    delay = exc.retry_after
+                    if exc.from_provider:
+                        rate_limit_failures += 1
+                        delay = max(delay, RATE_LIMIT_INITIAL_DELAY * 2 ** (rate_limit_failures - 1))
+                        record_cooldown(model, delay)
+                        if rate_limit_failures > RATE_LIMIT_RETRIES:
+                            job['error_code'] = 'gemini_rate_limited'
+                            raise
+                job.update(phase='retrying', retry_reason=reason, retry_at=time.monotonic() + delay)
                 if job.get('file_identity'):
                     storage.save_file_job(job)
                 await asyncio.sleep(delay)
-                job.update(phase='translating', retry_at=None)
+                job.update(phase='translating', retry_reason=None, retry_at=None)
                 continue
+            rate_limit_failures = 0
             job['translated'].update(result)
             if job.get('file_identity'):
                 storage.save_file_job(job)
@@ -136,6 +155,7 @@ async def worker(job):
         job['active_chunk'] = None
         job['chunk_started'] = None
         job['retry_at'] = None
+        job['retry_reason'] = None
         if job.get('file_identity'):
             storage.save_file_job(job)
             archive_completed_translation(job)
@@ -187,7 +207,7 @@ def start_captions(identity, job):
 
 
 def start(job):
-    if not job['running']:
+    if not job['running'] and len(job['translated']) < len(job['cues']):
         job.update(running=True, phase='translating', error='', error_code=None, cancelled=False)
         track_job_task(job, worker(job))
 
@@ -224,7 +244,7 @@ def history():
 def status(identity: str):
     job = get_job(identity)
     elapsed = int(time.monotonic() - job['chunk_started']) if job.get('chunk_started') is not None else 0
-    return dict(job, chunk_elapsed_seconds=max(0, elapsed))
+    return dict(job, chunk_elapsed_seconds=max(0, elapsed), retry_after_seconds=retry_countdown(job))
 
 
 class Position(BaseModel):
@@ -261,6 +281,7 @@ def compact_subtitles(job):
             and without_music_lines(job['translated'][str(c['id'])])]
     return dict(cues=cues, total=len(job['cues']), completed=completed, running=job['running'],
                 error=job['error'], phase=job['phase'], source=job['caption_source'],
+                retry_reason=job.get('retry_reason'), retry_after_seconds=retry_countdown(job),
                 needs_resume=not job['running'] and not job['error'] and not job.get('cancelled') and (not job['cues'] or completed<len(job['cues'])))
 
 
@@ -346,6 +367,11 @@ def restore_file_cache(job):
     job.update(info,restored_cues=len(job['translated']))
 
 
+def retry_countdown(job):
+    retry_at = job.get('retry_at')
+    return max(0, math.ceil(retry_at - time.monotonic())) if retry_at is not None else None
+
+
 def file_status(identity, job):
     completed = sum(str(cue['id']) in job['translated'] for cue in job['cues'])
     ready = completed == len(job['cues']) and not job['running'] and not job['error']
@@ -361,7 +387,7 @@ def file_status(identity, job):
     return dict(id=identity, filename=job['filename'], total=len(job['cues']),
                 completed=completed, running=job['running'], ready=ready, phase=job['phase'],
                 error=job['error'], active_chunk=job['active_chunk'],
-                retry_after_seconds=max(0, math.ceil(job['retry_at'] - time.monotonic())) if job.get('retry_at') is not None else None,
+                retry_reason=job.get('retry_reason'), retry_after_seconds=retry_countdown(job),
                 estimated_remaining_seconds=eta,
                 restored_cues=job.get('restored_cues',0),cache_cues=job.get('cache_cues',0),
                 compatible_cache_cues=job.get('compatible_cache_cues',0),silent_cues=job.get('silent_cues',0),

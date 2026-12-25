@@ -56,10 +56,12 @@ Existing 12-cue caches and saved file progress are restored before batching;
 only missing cues are sent to Gemini. Malformed batches are halved for repair
 instead of immediately issuing one request per cue. Server errors (HTTP 500,
 502, 503, 504) return to the worker immediately and wait one minute before
-retrying, without the previous three-request burst. The shared rate limits and
-rolling daily safety budget remain unchanged. Daily-budget errors identify the
-app limit and estimate when the first usable request slot opens. Restart the
-server to apply these changes; they do not reset an already exhausted budget.
+retrying. The app keeps shared per-minute request and token pacing. Gemini
+enforces the project's actual quotas. For HTTP 429, the worker waits for the
+longer of Gemini's retry delay and exponential backoff (15, 30, then 60
+seconds). If the three automatic retries are exhausted, use Retry translation
+to continue from the saved progress. Every job using the same project and model
+honors the shared cooldown, including after a server restart.
 
 When switching to a key from a different Google Cloud project, register the
 active key's project once using the project ID shown in Google AI Studio:
@@ -288,11 +290,11 @@ Stalled translation protection: each Gemini attempt has a 45-second async deadli
 
 Live troubleshooting: the configured `gemini-3.8-flash` model repeatedly returned HTTP 503 after the first 12 cues. After confirming account availability with `list_models.py`, cues 13–24 of `lw2oyHjBmGM` were successfully translated and validated using `gemini-3.1-flash-lite` in 3.1 seconds. The local `.env` model was switched to that model. This verifies one previously failing chunk, not uninterrupted translation of the entire movie. Restart the server to load the changed model; translations cached for different models remain separate.
 
-Gemini-ի HTTP 503-ը ծառայության ժամանակավոր ծանրաբեռնվածություն/անհասանելիություն է։ Հավելվածը կատարում է առավելագույնը երեք փորձ՝ 5 և 15 վայրկյան դադարներով։ Եթե չի վերականգնվում, սպասիր և սեղմիր «Կրկնել թարգմանությունը»․ պատրաստ հատվածները պահպանվում են։ 429 սահմանաչափի և բանալու/մոդելի սխալների հաղորդագրությունները տարբերակված են։ 503-ի վերականգնումը, փորձերի սահմանը և քեշի պահպանումը ստուգված են վերահսկվող թեստային պատասխաններով, առանց իրական Gemini հարցումների։
+Gemini-ի HTTP 503-ը ծառայության ժամանակավոր անհասանելիություն է։ Հավելվածը պահպանում է պատրաստ հատվածները, սպասում 60 վայրկյան և կրկնում հարցումը։ HTTP 429 սահմանաչափի դեպքում հավելվածը հետևում է Gemini-ի նշած սպասմանը և կատարում մինչև երեք ավտոմատ կրկնափորձ։ Եթե դրանք սպառվում են, «Կրկնել թարգմանությունը» կոճակը շարունակում է պահված հատվածից։
 
 - `app/subtitles.py` — URL-ների ստուգում, SRT/VTT վերլուծում։ Ժամանակային միջակայքը ներառում է սկիզբը և բացառում վերջը։
 - `app/captions.py` — yt-dlp Python ինտեգրում (`extract_info(..., download=False)` և `skip_download=True`), անգլերեն VTT ուղիների ընտրություն և միայն ենթագրի տեքստի ստացում։ Տեսանյութի/ձայնի ֆայլ կամ FFmpeg պետք չէ։ YouTube-ի մեքենայական թարգմանված ուղիները բացառվում են։
-- `app/translation.py` — պաշտոնական `google-genai` SDK, կառուցվածքային JSON, ID-ների կարգի և հայերեն տեքստի ստուգում։ 429/5xx սխալների համար առավելագույնը երեք փորձ՝ սահմանափակ սպասումով։
+- `app/translation.py` — պաշտոնական `google-genai` SDK, կառուցվածքային JSON, ID-ների կարգի և հայերեն տեքստի ստուգում։ 429-ի դեպքում հետևում է Gemini-ի նշած սպասման ժամանակին և կատարում մինչև երեք ավտոմատ կրկնափորձ՝ աճող դադարներով։
 - `app/storage.py` — SQLite պատմություն և քեշ։ Քեշի բանալին ներառում է ամբողջ աղբյուրի հատվածը, հարակից համատեքստը, մոդելը և prompt-ի տարբերակը։
 - `app/main.py` — FastAPI, վերբեռնում, վիճակի հարցումներ և յուրաքանչյուր դիտման ֆոնային հերթ։
 - `static/` — առանց build համակարգի HTML/CSS/JavaScript, պաշտոնական YouTube IFrame API։ Տեքստը ցուցադրվում է `textContent`-ով։

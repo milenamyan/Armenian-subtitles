@@ -8,7 +8,7 @@ from app import storage, translation
 @pytest.fixture(autouse=True)
 def generous_test_budget(monkeypatch):
     # Exercise repair behavior without real pacing waits; quotas have their own tests.
-    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 1000, 10000000))
+    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 10000000))
 
 
 @pytest.mark.parametrize('problem',['missing','duplicate','reordered','malformed'])

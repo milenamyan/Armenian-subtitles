@@ -50,6 +50,7 @@
     if(job.error)status(job.error,true);
     else if(job.cancelled)status('Թարգմանությունը դադարեցված է։ Պատրաստ հատվածները պահպանված են։');
     else if(job.phase==='retrieving')status('Ստացվում են YouTube-ի ենթագրերը…');
+    else if(job.phase==='retrying'&&job.retry_reason==='rate_limit')status(`Gemini-ն սահմանափակել է հարցումները։ Ավտոմատ կրկին կփորձենք ${job.retry_after_seconds} վայրկյանից։`);
     else if(job.running)status(`Թարգմանվում է հայերեն՝ ${job.completed||0} / ${job.total||'…'} հատված։`);
     else status(`Հայերեն ենթագրերը պատրաստ են՝ ${job.completed} հատված։`);
   }

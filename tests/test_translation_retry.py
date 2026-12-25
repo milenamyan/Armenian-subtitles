@@ -1,13 +1,15 @@
 import asyncio
+import json
 from types import SimpleNamespace
+from google.genai.errors import ClientError
 import pytest
-from app import storage, translation
+from app import main, rate_limits, storage, translation
 
 
 @pytest.fixture(autouse=True)
 def generous_test_budget(monkeypatch):
     # These tests exercise response retries; quota behavior has dedicated tests.
-    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 1000, 10000000))
+    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 10000000))
 
 
 class APIError(Exception):
@@ -96,7 +98,7 @@ def test_retry_is_bounded_and_errors_are_specific(tmp_path, monkeypatch, code, e
 
     monkeypatch.setattr(translation.genai, 'Client', lambda **kwargs:Client())
     monkeypatch.setattr(translation.asyncio, 'sleep', sleep)
-    error_type = translation.TemporaryTranslationError if code == 503 else ValueError
+    error_type = {503: translation.TemporaryTranslationError, 429: rate_limits.GeminiRateLimitError}.get(code, ValueError)
     with pytest.raises(error_type, match=fragment):
         asyncio.run(translation.translate([dict(id=1,start=0,end=1,source='Hello')], []))
     assert len(calls) == expected_calls
@@ -137,3 +139,70 @@ def test_transient_503_recovers_and_caches(tmp_path, monkeypatch):
     assert asyncio.run(translation.translate(cues, [])) == {'1':'Բարև'}
     assert asyncio.run(translation.translate(cues, [])) == {'1':'Բարև'}
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(('header', 'duration', 'expected'), [
+    ('180', '2.5s', 180),
+    ('Thu, 01 Jan 1970 00:01:30 GMT', None, 60),
+    ('invalid', '2.5s', 2.5),
+    ('Thu, 01 Jan 1970 00:00:15 GMT', 'invalid', 0),
+])
+def test_429_retry_hints(monkeypatch, header, duration, expected):
+    monkeypatch.setattr(translation.time, 'time', lambda: 30)
+    error = ClientError(429, {'error': {'details': [
+        {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': duration}
+    ]}}, SimpleNamespace(headers={'retry-after': header}))
+    assert translation.retry_after_seconds(error) == expected
+
+
+@pytest.mark.parametrize('recovers', [True, False])
+def test_worker_backs_off_and_resumes_saved_cues(tmp_path, monkeypatch, recovers):
+    monkeypatch.setattr(storage, 'DB', tmp_path/'test.sqlite3')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-only')
+    monkeypatch.setenv('GEMINI_MODEL', 'test-model')
+    cues = [dict(id=i, start=i, end=i+1, source='Hello') for i in (1, 2)]
+    job = main.new_job(None, cues)
+    storage.save_cache(translation.cache_key(cues, [], 'test-model') + ':partial', {'1': 'Բարև'})
+    calls, delays = [], []
+    now = 1000
+
+    class Client:
+        aio = property(lambda self: self)
+        models = property(lambda self: self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def generate_content(self, **kwargs):
+            calls.append(json.loads(kwargs['contents'])['expected_cue_ids'])
+            if recovers and len(calls) == 4:
+                return SimpleNamespace(text='{"cues":[{"id":2,"text":"Բարև"}]}')
+            headers = {'Retry-After': '180'} if len(calls) == 1 else {}
+            raise ClientError(429, {}, SimpleNamespace(headers=headers))
+
+    async def sleep(delay):
+        nonlocal now
+        delays.append(delay)
+        state = main.compact_subtitles(job)
+        assert state['completed'] == 1 and state['running']
+        assert state['phase'] == 'retrying' and state['retry_reason'] == 'rate_limit'
+        assert 0 < state['retry_after_seconds'] <= delay
+        now += delay
+
+    monkeypatch.setattr(translation.genai, 'Client', lambda **kwargs: Client())
+    monkeypatch.setattr(rate_limits.time, 'time', lambda: now)
+    monkeypatch.setattr(main.asyncio, 'sleep', sleep)
+    asyncio.run(main.worker(job))
+    assert calls == [[2]] * 4
+    assert delays == [180, 30, 60]
+    if recovers:
+        assert job['phase'] == 'ready' and job['translated'] == {'1': 'Բարև', '2': 'Բարև'}
+    else:
+        assert job['phase'] == 'error' and job['error_code'] == 'gemini_rate_limited'
+        assert job['translated'] == {'1': 'Բարև'}
+        with pytest.raises(rate_limits.GeminiRateLimitError) as error:
+            rate_limits.reserve('test-model', 10)
+        assert error.value.retry_after == 120

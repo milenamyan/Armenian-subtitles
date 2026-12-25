@@ -70,7 +70,10 @@
     controls(state.running);
     if(cancelled)show(`Թարգմանությունը չեղարկված է։ Պահպանված է ${state.completed} / ${state.total} հատված։ Շարունակելու համար սեղմիր «Կրկնել թարգմանությունը»։`);
     else if(state.error)show(`${state.completed} / ${state.total} հատված պատրաստ է։ ${state.error}`,true);
-    else if(state.phase==='retrying')show(`${state.completed} / ${state.total} հատված պատրաստ է։ Gemini ծառայությունը ժամանակավորապես անհասանելի է։ Ավտոմատ կրկին կփորձենք ${state.retry_after_seconds??30} վայրկյանից։ Պատրաստ թարգմանությունները պահպանված են։`);
+    else if(state.phase==='retrying'){
+      const reason=state.retry_reason==='rate_limit'?'Gemini-ն սահմանափակել է հարցումները։':'Gemini ծառայությունը ժամանակավորապես անհասանելի է։';
+      show(`${state.completed} / ${state.total} հատված պատրաստ է։ ${reason} Ավտոմատ կրկին կփորձենք ${state.retry_after_seconds??30} վայրկյանից։ Պատրաստ թարգմանությունները պահպանված են։`);
+    }
     else if(state.ready)show(`Պատրաստ է՝ ${state.total} հատված։ Թարգմանությունը պահված է ներքևի ցանկում։ Կարող ես ներբեռնել հայերեն SRT ֆայլը։`);
     else {
       const chunk=state.active_chunk?` · ${state.active_chunk.first}–${state.active_chunk.last} · ${state.elapsed} վրկ`:'';

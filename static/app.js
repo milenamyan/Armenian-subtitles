@@ -57,7 +57,9 @@ setInterval(async()=>{if(!identity||polling)return;polling=true;const id=identit
   $('retry').textContent=job.cues.length?'Կրկնել թարգմանությունը':'Կրկնել ենթագրերի ստացումը';
   $('upload-fallback').hidden=!(job.error && !job.cues.length);
   if(job.phase==='retrieving'){$('progress').textContent='Փնտրվում են ենթագրեր…';notice('Ստացվում են անգլերեն ենթագրեր․ նախ՝ հեղինակի, ապա՝ ավտոմատ։');}
-  else if(job.error)notice(job.error,true);else if(job.running){
+  else if(job.error)notice(job.error,true);
+  else if(job.phase==='retrying'&&job.retry_reason==='rate_limit')notice(`Gemini-ն սահմանափակել է հարցումները։ Ավտոմատ կրկին կփորձենք ${job.retry_after_seconds} վայրկյանից։`);
+  else if(job.running){
     const section=job.active_chunk?` · cues ${job.active_chunk.first}–${job.active_chunk.last} · ${job.chunk_elapsed_seconds||0}s elapsed`:'';
     notice(`Translating · ${count} / ${job.cues.length} subtitles ready${section}`);
   }else if(count && count===job.cues.length)notice('Հայերեն ենթագրերը պատրաստ են։');

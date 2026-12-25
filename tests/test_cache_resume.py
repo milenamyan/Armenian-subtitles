@@ -67,6 +67,8 @@ def test_completed_job_survives_memory_loss_and_renamed_reupload_without_api(mon
         main.file_jobs.clear()
         reuploaded=client.post('/api/subtitle-files',files={'subtitles':('renamed.srt',SRT)}).json()
         assert reuploaded['id']==identity and reuploaded['ready'] and reuploaded['completed']==2
+        retried=client.post('/api/subtitle-files/'+identity+'/retry').json()
+        assert retried['ready'] and not retried['running'] and retried['completed']==2
         assert len(calls)==1
 
 

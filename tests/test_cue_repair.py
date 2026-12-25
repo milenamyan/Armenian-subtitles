@@ -7,7 +7,7 @@ from app import storage, translation
 
 @pytest.fixture(autouse=True)
 def generous_test_budget(monkeypatch):
-    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 1000, 10000000))
+    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 10000000))
 
 
 @pytest.mark.parametrize('fail_first_run', [False, True])

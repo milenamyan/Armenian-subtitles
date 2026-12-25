@@ -1,13 +1,17 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
+import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
 from app import storage
-from app.rate_limits import acquire
+from app.rate_limits import GeminiRateLimitError, acquire
 from app.subtitles import is_music_only
 
 PROMPT_VERSION = 'eastern-armenian-v2-cue-repair'
@@ -49,6 +53,35 @@ class CueIDError(ValueError):
 
 class TemporaryTranslationError(ValueError):
     """The provider is temporarily unavailable; the job can safely retry."""
+
+
+def retry_after_seconds(error):
+    """Read the longest valid wait supplied by Gemini for a 429 response."""
+    headers = getattr(getattr(error, 'response', None), 'headers', {})
+    value = next((value.strip() for name, value in headers.items() if name.lower() == 'retry-after'), '')
+    delays = [0]
+    if value.isascii() and value.isdecimal():
+        delays.append(float(value))
+    elif value:
+        try:
+            retry_date = parsedate_to_datetime(value)
+            if retry_date.tzinfo is None:
+                retry_date = retry_date.replace(tzinfo=timezone.utc)
+            delays.append(retry_date.timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+    payload = getattr(error, 'details', None)
+    if isinstance(payload, dict):
+        body = payload.get('error', payload)
+        details = body.get('details') if isinstance(body, dict) else None
+        if isinstance(details, list):
+            for detail in details:
+                if not isinstance(detail, dict) or detail.get('@type') != 'type.googleapis.com/google.rpc.RetryInfo':
+                    continue
+                duration = detail.get('retryDelay')
+                if isinstance(duration, str) and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?s', duration):
+                    delays.append(float(duration[:-1]))
+    return max(delay for delay in delays if math.isfinite(delay))
 
 
 def target_schema(cues):
@@ -208,8 +241,8 @@ async def translate(cues, context):
                 # of spending three requests in a short burst during an outage.
                 if code in (500, 502, 503, 504):
                     raise TemporaryTranslationError(f'Gemini temporarily unavailable (HTTP {code}). Completed subtitles are saved.') from None
+                if code == 429:
+                    raise GeminiRateLimitError(retry_after_seconds(exc), from_provider=True) from None
                 if code:
-                    if code == 429:
-                        raise ValueError('Gemini-ի հարցումների կամ քվոտայի սահմանաչափը հասել է (HTTP 429)։ Սպասիր, ստուգիր API-ի սահմանաչափերը և կրկնիր թարգմանությունը։') from None
                     raise ValueError(f'Gemini հարցումը մերժվել է (HTTP {code})։ Ստուգիր բանալին և ընտրված մոդելի հասանելիությունը։') from None
                 raise ValueError('Gemini connection failed. Check your connection and configuration; retry manually.') from None

@@ -12,7 +12,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, 'DB', tmp_path / 'test.sqlite3')
     monkeypatch.setenv('GEMINI_MODEL', 'test-model')
     monkeypatch.setenv('GEMINI_API_KEY', 'test-only')
-    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 1000, 10000000))
+    monkeypatch.setattr('app.rate_limits.limits', lambda model: (1000, 10000000))
 
 
 def cues(count):
