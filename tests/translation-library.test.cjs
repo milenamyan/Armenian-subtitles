@@ -4,10 +4,14 @@ const fs=require('node:fs'),vm=require('node:vm');
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function harness(confirmed=true){
   const nodes=new Map(),events=new Map(),calls=[];
-  let data=[{id:'one',title:'<script>Film</script>',source_filename:'original.srt',cue_count:1,created:'2026-11-08'}],failure=false;
+  let data=[{id:'one',title:'<script>Film</script>',source_filename:'original.srt',cue_count:1,created:'2026-12-25 20:41:33'}],failure=false;
   function element(tag){return {tag,children:[],value:'',textContent:'',listeners:new Map(),classList:{toggle(){},add(){}},append(...children){this.children.push(...children);},replaceChildren(){this.children=[];},attributes:{},setAttribute(name,value){this.attributes[name]=value;},show(){this.open=true;},showModal(){this.open=true;},close(){this.open=false;this.listeners.get('close')?.();},focus(){},addEventListener(name,fn){this.listeners.set(name,fn);},async fire(name){await this.listeners.get(name)?.({preventDefault(){}});}};}
   const $=id=>{if(!nodes.has(id))nodes.set(id,element('div'));return nodes.get(id);};
-  vm.runInNewContext(fs.readFileSync('static/translation-library.js','utf8'),{document:{getElementById:$,createElement:element},window:{confirm:()=>confirmed,addEventListener:(name,fn)=>events.set(name,fn)},fetch:async(url,options)=>{
+  const intl={DateTimeFormat:function(locale,options){
+    assert.equal(options.timeZone,undefined);
+    return new Intl.DateTimeFormat(locale||'en-US',{...options,timeZone:'Asia/Yerevan'});
+  }};
+  vm.runInNewContext(fs.readFileSync('static/translation-library.js','utf8'),{Intl:intl,document:{getElementById:$,createElement:element},window:{confirm:()=>confirmed,addEventListener:(name,fn)=>events.set(name,fn)},fetch:async(url,options)=>{
     calls.push([url,options]);
     if(options?.method==='DELETE'){
       if(failure)return {ok:false,json:async()=>({detail:'Storage unavailable'})};
@@ -33,6 +37,11 @@ test('library renders literal titles, searches original filenames, and refreshes
   h.$('library-search').value='ORIGINAL';await h.$('library-search').fire('input');
   assert.equal(h.$('saved-translations').children[0].tag,'article');
   await h.events.get('haysub-library-updated')();assert.equal(h.calls.length,2);
+});
+test('history converts saved UTC timestamps to the browser date and time across midnight',async()=>{
+  const h=harness();await flush();
+  const saved=h.$('saved-translations').children[0].children[0].children[2].textContent;
+  assert.match(saved,/Dec 26, 2026.*12:41:33\sAM/);
 });
 test('rename sends metadata, updates title, and remains after refresh',async()=>{
   const h=harness();await flush();

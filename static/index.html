@@ -10,6 +10,7 @@
 </form>
 <p id="file-translation-help" class="hint">UTF-8 · մինչև 2 ՄԲ յուրաքանչյուր ֆայլի համար</p>
 <p id="file-selection-error" class="notice error" role="status" hidden></p>
+<p id="file-queue-storage-status" class="notice error" role="status" hidden></p>
 <ul id="file-translation-queue" class="file-translation-queue" aria-label="Թարգմանության հերթ" hidden></ul>
 <template id="file-translation-row">
 <li class="file-translation-row">
@@ -18,7 +19,6 @@
 <progress data-file-progress value="0" max="1" hidden aria-label="Թարգմանության առաջընթաց"></progress>
 <p class="notice" data-file-status role="status"></p>
 <div class="file-translation-actions">
-<a class="secondary" data-file-download download hidden>Ներբեռնել հայերեն SRT</a>
 <button class="secondary" data-file-retry type="button" hidden>Կրկնել թարգմանությունը</button>
 <button class="secondary" data-file-cancel type="button" hidden>Չեղարկել թարգմանությունը</button>
 <button class="secondary library-delete" data-file-remove type="button" hidden>Հեռացնել</button>
@@ -44,4 +44,4 @@
 <source id="hosted-source" type="video/mp4">
 <track id="armenian-track" kind="subtitles" srclang="hy" label="Հայերեն" default>
 </video></div><p id="watch-visibility" hidden></p></section><p id="hosted-empty" class="hint">Դեռ վերբեռնված տեսանյութեր չկան։</p><div id="hosted-videos"></div><h3>Քո պատրաստ տեսանյութերը</h3><div id="hosted-completed-videos"></div>
-</section></main><script src="/static/file-translator.js"></script><script src="/static/translation-library.js"></script><script src="/static/media-upload.js"></script><script src="/static/poster-editor.js?v=full-image"></script><script src="/static/media-owner.js?v=automatic-badge-2"></script><script src="/static/media-sources.js"></script><script src="/static/watch.js"></script></body></html>
+</section></main><script src="/static/file-translator.js?v=persistent-queue"></script><script src="/static/translation-library.js?v=local-time"></script><script src="/static/media-upload.js"></script><script src="/static/poster-editor.js?v=full-image"></script><script src="/static/media-owner.js?v=automatic-badge-2"></script><script src="/static/media-sources.js"></script><script src="/static/watch.js"></script></body></html>

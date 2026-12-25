@@ -2,7 +2,9 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const {webcrypto}=require('node:crypto');
 const code=fs.readFileSync('static/file-translator.js','utf8');
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
 test('older server without ETA uses active chunk timing',async()=>{
   const h=harness();h.$('translate-file').files=[{name:'rus.vtt',size:20}];
   await h.$('file-translation-form').fire('submit');
@@ -19,8 +21,33 @@ test('remaining estimate updates and disappears on pause',async()=>{
   h.setState({...h.initial(),running:false,phase:'cancelled'});await h.tick();
   assert.doesNotMatch(h.field('status').textContent,/Մոտավոր մնացել է/);
 });
-function harness(fetchOverride){
-  const nodes=new Map(),timers=new Map(),session=new Map(),calls=[],uploads=[],rows=[],events=[];
+function harness(fetchOverride,browser={session:new Map(),queues:new Map()}){
+  const nodes=new Map(),timers=new Map(),calls=[],uploads=[],rows=[],events=[];
+  const {session,queues}=browser;
+  const indexedDB={
+    open(){
+      const request={result:{transaction(){
+        const transaction={objectStore:()=>({
+          get(key){
+            const read={result:structuredClone(queues.get(key))};
+            queueMicrotask(()=>read.onsuccess());
+            return read;
+          },
+          put(value,key){
+            queues.set(key,structuredClone(value));
+            queueMicrotask(()=>transaction.oncomplete());
+          },
+          delete(key){
+            queues.delete(key);
+            queueMicrotask(()=>transaction.oncomplete());
+          }
+        })};
+        return transaction;
+      }}};
+      queueMicrotask(()=>request.onsuccess());
+      return request;
+    }
+  };
   let current={id:'abc',filename:'test.srt',total:24,completed:0,running:true,ready:false,error:'',active_chunk:null,download_url:null};
   let nextTimer=0;
   function node(hidden=false){
@@ -58,7 +85,7 @@ function harness(fetchOverride){
       remove(){rows.splice(rows.indexOf(this),1);}
     };
   }}};
-  const context=vm.createContext({document:{getElementById:$},sessionStorage:{setItem:(k,v)=>session.set(k,v),getItem:k=>session.get(k),removeItem:k=>session.delete(k)},
+  const context=vm.createContext({document:{getElementById:$},indexedDB,crypto:webcrypto,sessionStorage:{setItem:(k,v)=>session.set(k,v),getItem:k=>session.get(k),removeItem:k=>session.delete(k)},
     window:{dispatchEvent:event=>events.push(event.type)},CustomEvent:class{constructor(type){this.type=type;}},
     FormData:class{append(key,file){assert.equal(key,'subtitles');this.filename=file.name;uploads.push(file.name);}},
     setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id),
@@ -66,7 +93,7 @@ function harness(fetchOverride){
   });
   vm.runInContext(code,context);
   return {
-    $,rows,calls,uploads,timers,session,events,setState:s=>current=s,initial:()=>({...current}),
+    $,rows,calls,uploads,timers,session,browser,events,setState:s=>current=s,initial:()=>({...current}),
     field:(name,index=0)=>rows[index].querySelector(`[data-file-${name}]`),
     select:(...names)=>{
       input.files=names.map(name=>({name,size:20}));
@@ -88,15 +115,17 @@ test('temporary provider failures show automatic retry and keep polling',async()
   assert.equal(h.$('translate-file-submit').disabled,false);
   assert.equal(h.timers.size,1);
 });
-test('file-only form shows real progress then download, no player required',async()=>{
+test('file-only form shows progress then refreshes history and clears the queue',async()=>{
   const h=harness();h.$('translate-file').files=[{name:'test.srt',size:20}];
   await h.$('file-translation-form').fire('submit');
   assert.equal(h.calls[0][0],'/api/subtitle-files');assert.equal(h.$('translate-file-submit').disabled,false);
-  assert.equal(h.field('download').hidden,true);
   h.setState({...h.initial(),completed:12,active_chunk:{first:13,last:24},elapsed:8});await h.tick();
   assert.equal(h.field('progress').value,12);assert.match(h.field('status').textContent,/13–24/);
   h.setState({...h.initial(),completed:24,running:false,ready:true,download_url:'/api/subtitle-files/abc/download'});await h.tick();
-  assert.equal(h.field('download').hidden,false);assert.equal(h.field('download').href,'/api/subtitle-files/abc/download');
+  assert.equal(h.rows.length,0);
+  assert.equal(h.$('file-translation-queue').hidden,true);
+  assert.deepEqual(h.events,['haysub-library-updated']);
+  assert.equal(h.calls.some(([,method])=>method==='DELETE'),false);
   assert.equal(h.$('translate-file-submit').disabled,false);assert.equal(h.timers.size,0);
 });
 
@@ -113,7 +142,7 @@ test('an outdated poll failure cannot restore a removed row',async()=>{
   await polling;
   assert.equal(h.rows.length,0);
   assert.equal(h.$('file-translation-queue').hidden,true);
-  assert.equal(h.session.size,0);
+  assert.equal(h.session.has('haysub:file-job'),false);
   assert.equal(h.timers.size,0);
 });
 
@@ -127,7 +156,7 @@ test('missing restored jobs clear the session and hide unusable retry',async()=>
   assert.equal(h.field('retry').hidden,true);
   assert.equal(h.field('remove').hidden,true);
   assert.equal(h.$('translate-file-submit').disabled,false);
-  assert.equal(h.session.size,0);
+  assert.equal(h.session.has('haysub:file-job'),false);
   assert.equal(h.timers.size,0);
 });
 
@@ -138,14 +167,15 @@ test('non-JSON server errors display the HTTP status',async()=>{
   assert.match(h.field('status').textContent,/HTTP 502: Bad Gateway/);
   assert.equal(h.$('translate-file-submit').disabled,false);
 });
-test('failure hides download and enables manual retry without endless polling',async()=>{
+test('failure remains in the queue for manual retry and leaves on success',async()=>{
   const h=harness();h.$('translate-file').files=[{name:'test.srt',size:20}];await h.$('file-translation-form').fire('submit');
   h.setState({...h.initial(),completed:12,error:'Gemini unavailable',running:false});await h.tick();
-  assert.equal(h.field('retry').hidden,false);assert.equal(h.field('download').hidden,true);assert.equal(h.timers.size,0);
+  assert.equal(h.field('retry').hidden,false);assert.equal(h.timers.size,0);
   h.setState({...h.initial(),completed:24,error:'',running:false,ready:true,download_url:'/done'});
   await h.field('retry').fire('click');
   assert.ok(h.calls.some(([url,method])=>url==='/api/subtitle-files/abc/retry'&&method==='POST'));
-  assert.equal(h.field('download').hidden,false);
+  assert.equal(h.rows.length,0);
+  assert.deepEqual(h.events,['haysub-library-updated']);
 });
 test('invalid file never starts translation',async()=>{
   const h=harness();h.$('translate-file').files=[{name:'test.txt',size:20}];await h.$('file-translation-form').fire('submit');
@@ -185,18 +215,19 @@ test('selecting a file submits the unified upload form automatically',async()=>{
   assert.equal(submitted,true);
 });
 
-test('a prepared Armenian upload shows download immediately without polling',async()=>{
+test('a prepared Armenian upload refreshes history immediately without polling',async()=>{
   const h=harness();h.setState({...h.initial(),completed:24,running:false,ready:true,phase:'ready',download_url:'/ready'});
   h.$('translate-file').files=[{name:'prepared.srt',size:20}];
   await h.$('file-translation-form').fire('submit');
-  assert.equal(h.field('download').hidden,false);
-  assert.equal(h.field('download').href,'/ready');
+  assert.equal(h.rows.length,0);
+  assert.equal(h.$('file-translation-queue').hidden,true);
+  assert.deepEqual(h.events,['haysub-library-updated']);
   assert.equal(h.$('translate-file-submit').disabled,false);
   assert.equal(h.timers.size,0);
 });
 
 
-test('queued files start one at a time and each completed file keeps its inline download',async()=>{
+test('queued files start one at a time and each completed file leaves the queue',async()=>{
   const h=harness(async(url,options,current)=>{
     const data=options?.body
       ?{...current,id:options.body.filename,running:true,ready:false,completed:0,download_url:null}
@@ -216,21 +247,22 @@ test('queued files start one at a time and each completed file keeps its inline 
   h.setState(completed('first.srt'));
   await h.tick();
   assert.deepEqual(h.uploads,['first.srt','second.vtt']);
-  assert.equal(h.field('download',0).href,'/first.srt/download');
-  assert.equal(h.field('download',1).hidden,true);
+  assert.equal(h.rows.length,2);
+  assert.equal(h.field('name').textContent,'second.vtt');
+  assert.equal(h.field('name',1).textContent,'third.srt');
   h.setState(completed('second.vtt'));
   await h.tick();
+  assert.equal(h.rows.length,1);
+  assert.equal(h.field('name').textContent,'third.srt');
   h.setState(completed('third.srt'));
   await h.tick();
   assert.deepEqual(h.uploads,['first.srt','second.vtt','third.srt']);
-  for(const [i,name] of h.uploads.entries()){
-    assert.equal(h.field('download',i).hidden,false);
-    assert.equal(h.field('download',i).href,`/${name}/download`);
-  }
+  assert.equal(h.rows.length,0);
+  assert.equal(h.$('file-translation-queue').hidden,true);
   assert.deepEqual(h.events,Array(3).fill('haysub-library-updated'));
   const markup=fs.readFileSync('static/index.html','utf8');
   assert.match(markup,/<input id="translate-file"[^>]*\bmultiple\b/);
-  assert.doesNotMatch(markup,/file-complete-dialog/);
+  assert.doesNotMatch(markup,/file-complete-dialog|data-file-download/);
   assert.equal(h.timers.size,0);
 });
 
@@ -278,7 +310,8 @@ test('retry joins the tail and waits for earlier uploads',async()=>{
   assert.ok(h.calls.some(([url,method])=>url===retryUrl&&method==='POST'));
   h.setState({...h.initial(),id:'first.srt',running:false,ready:true,download_url:'/first'});
   await h.tick();
-  assert.equal(h.field('download',2).href,'/first');
+  assert.equal(h.rows.length,0);
+  assert.deepEqual(h.events,Array(3).fill('haysub-library-updated'));
 });
 
 test('invalid and removed waiting files do not block valid uploads',async()=>{
@@ -291,4 +324,45 @@ test('invalid and removed waiting files do not block valid uploads',async()=>{
   await h.tick();
   assert.deepEqual(h.uploads,['first.srt','last.srt']);
   assert.equal(h.calls.some(([,method])=>method==='DELETE'),false);
+});
+
+test('refresh resumes polling the active job and restores waiting files in order',async()=>{
+  const original=harness();
+  await original.select('first.srt','remove.srt','second.vtt','third.srt');
+  await original.field('remove',1).fire('click');
+  assert.deepEqual(original.uploads,['first.srt']);
+
+  const refreshed=harness(async(url,options,current)=>{
+    const data=options?.body?{...current,id:options.body.filename,running:true,ready:false}:current;
+    return {ok:true,json:async()=>data};
+  },original.browser);
+  await settle();
+  assert.deepEqual(refreshed.calls,[['/api/subtitle-files/abc',undefined]]);
+  assert.deepEqual(refreshed.rows.map((_,i)=>refreshed.field('name',i).textContent),['first.srt','second.vtt','third.srt']);
+  assert.equal(refreshed.uploads.length,0);
+
+  refreshed.setState({...refreshed.initial(),running:false,ready:true});
+  await refreshed.tick();
+  assert.deepEqual(refreshed.uploads,['second.vtt']);
+  refreshed.setState({...refreshed.initial(),id:'second.vtt',running:false,ready:true});
+  await refreshed.tick();
+  assert.deepEqual(refreshed.uploads,['second.vtt','third.srt']);
+  refreshed.setState({...refreshed.initial(),id:'third.srt',running:false,ready:true});
+  await refreshed.tick();
+  assert.equal(refreshed.browser.queues.size,0);
+  assert.equal(refreshed.rows.length,0);
+});
+
+test('refresh during the initial upload restores the original file and the rest of the queue',async()=>{
+  const original=harness(()=>new Promise(()=>{}));
+  void original.select('uploading.srt','waiting.vtt');
+  await settle();
+  assert.deepEqual(original.uploads,['uploading.srt']);
+  assert.equal(original.session.has('haysub:file-job'),false);
+
+  const refreshed=harness(undefined,original.browser);
+  await settle();
+  assert.deepEqual(refreshed.uploads,['uploading.srt']);
+  assert.equal(refreshed.field('name',1).textContent,'waiting.vtt');
+  assert.match(refreshed.field('status',1).textContent,/Սպասում է հերթին/);
 });

@@ -1,4 +1,4 @@
-/* Process subtitle files in selection order and keep each result available inline. */
+/* Process subtitle files in selection order and show unfinished jobs. */
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
@@ -7,9 +7,13 @@
   const list=$('file-translation-queue');
   const template=$('file-translation-row');
   const selectionError=$('file-selection-error');
+  const storageStatus=$('file-queue-storage-status');
   const entries=new Set();
   const waiting=[];
   const endpoint='/api/subtitle-files';
+  const jobKey='haysub:file-job';
+  const queueKey='haysub:file-queue';
+  let queueId,queueDatabase;
   let active=null;
   let timer=null;
   let pollVersion=0;
@@ -20,18 +24,19 @@
     entry.status.classList.toggle('error',error);
   }
 
-  function addEntry(file,id=null){
+  function addEntry(file,id=null,filename=file?.name||''){
     const row=template.content.firstElementChild.cloneNode(true);
     const entry={row,file,id,phase:'queued',changing:false};
-    for(const name of ['name','cache','progress','status','download','retry','cancel','remove']){
+    for(const name of ['name','cache','progress','status','retry','cancel','remove']){
       entry[name]=row.querySelector(`[data-file-${name}]`);
     }
-    entry.name.textContent=file?.name||'';
-    entry.retry.addEventListener('click',()=>{
+    entry.name.textContent=filename;
+    entry.retry.addEventListener('click',async()=>{
       if(entry.phase!=='stopped'||!entry.id||entry.changing)return;
       list.append(row);
       enqueue(entry);
       updateControls();
+      await saveQueue();
       return startNext();
     });
     entry.cancel.addEventListener('click',()=>changeJob(entry,false));
@@ -80,7 +85,82 @@
     }
     return response.json();
   }
-  function remember(id){try{if(id)sessionStorage.setItem('haysub:file-job',id);else sessionStorage.removeItem('haysub:file-job');}catch{}}
+  function remember(id){try{if(id)sessionStorage.setItem(jobKey,id);else sessionStorage.removeItem(jobKey);}catch{}}
+
+  function openQueueDatabase(){
+    return new Promise((resolve,reject)=>{
+      const request=indexedDB.open('haysub-subtitle-queue',1);
+      request.onupgradeneeded=()=>request.result.createObjectStore('queues');
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+  }
+
+  function queueStorageError(){
+    storageStatus.textContent='Չհաջողվեց պահպանել թարգմանության հերթը դիտարկիչում։ Էջը թարմացնելիս սպասող ֆայլերը կարող են կորել։';
+    storageStatus.hidden=false;
+  }
+
+  function saveQueue(){
+    if(!queueDatabase)return Promise.resolve();
+    const record=entry=>({file:entry.file,id:entry.id,filename:entry.name.textContent,starting:entry.starting});
+    const pending=waiting.map(record);
+    const current=active?.phase==='active'?record(active):null;
+    return new Promise(resolve=>{
+      try{
+        const transaction=queueDatabase.transaction('queues','readwrite');
+        transaction.oncomplete=()=>{
+          storageStatus.hidden=true;
+          resolve();
+        };
+        transaction.onabort=()=>{
+          queueStorageError();
+          resolve();
+        };
+        const store=transaction.objectStore('queues');
+        if(current||pending.length)store.put({current,pending},queueId);
+        else store.delete(queueId);
+      }catch{
+        queueStorageError();
+        resolve();
+      }
+    });
+  }
+
+  async function restoreQueue(){
+    let savedId,savedQueue;
+    try{
+      savedId=sessionStorage.getItem(jobKey);
+      queueId=sessionStorage.getItem(queueKey);
+      if(!queueId){
+        queueId=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+        sessionStorage.setItem(queueKey,queueId);
+      }
+      queueDatabase=await openQueueDatabase();
+      savedQueue=await new Promise((resolve,reject)=>{
+        const request=queueDatabase.transaction('queues').objectStore('queues').get(queueId);
+        request.onsuccess=()=>resolve(request.result);
+        request.onerror=()=>reject(request.error);
+      });
+    }catch{
+      queueDatabase=null;
+      queueStorageError();
+    }
+    const current=savedQueue?.current;
+    if(current?.starting&&(!savedId||current.id===savedId)){
+      enqueue(addEntry(current.file,current.id,current.filename));
+    }else if(savedId||current?.id){
+      active=addEntry(null,savedId||current.id,current?.filename);
+      active.phase='active';
+      show(active,'Վերականգնվում է թարգմանության վիճակը…');
+    }
+    for(const item of savedQueue?.pending||[]){
+      enqueue(addEntry(item.file,item.id,item.filename));
+    }
+    updateControls();
+    if(active)void poll(active);
+    else void startNext();
+  }
 
   function remainingTime(state){
     if(!state.running){timingSample=null;return '';}
@@ -112,13 +192,7 @@
     entry.progress.max=state.total;
     entry.progress.value=state.completed;
     entry.progress.hidden=false;
-    if(state.ready){
-      entry.download.href=state.download_url;
-      entry.download.setAttribute('aria-label',`Ներբեռնել հայերեն SRT՝ ${entry.name.textContent}`);
-      entry.download.hidden=false;
-      show(entry,`Պատրաստ է՝ ${state.total} հատված։ Պահված է թարգմանությունների պատմության մեջ։`);
-    }
-    else if(state.phase==='cancelled')show(entry,`Թարգմանությունը չեղարկված է։ Պահպանված է ${state.completed} / ${state.total} հատված։`);
+    if(state.phase==='cancelled')show(entry,`Թարգմանությունը չեղարկված է։ Պահպանված է ${state.completed} / ${state.total} հատված։`);
     else if(state.error)show(entry,`${state.completed} / ${state.total} հատված պատրաստ է։ ${state.error}`,true);
     else if(state.phase==='retrying'){
       const reason=state.retry_reason==='rate_limit'?'Gemini-ն սահմանափակել է հարցումները։':'Gemini ծառայությունը ժամանակավորապես անհասանելի է։';
@@ -143,6 +217,7 @@
     timingSample=null;
     remember(null);
     updateControls();
+    void saveQueue();
     return startNext();
   }
 
@@ -155,23 +230,27 @@
   }
 
   function receive(entry,state){
+    const wasStarting=entry.starting;
+    entry.starting=false;
     entry.id=state.id;
     // Uploads with the same content can reuse a previous server job.
     for(const previous of entries){
       if(previous!==entry&&previous.phase==='stopped'&&previous.id===entry.id)previous.id=null;
     }
+    if(state.ready){
+      removeEntry(entry);
+      window.dispatchEvent(new CustomEvent('haysub-library-updated'));
+      return advance();
+    }
     render(entry,state);
     if(state.running){
       remember(entry.id);
+      if(wasStarting)void saveQueue();
       updateControls();
       schedulePoll(entry);
       return;
     }
-    entry.phase=state.ready?'done':'stopped';
-    if(state.ready){
-      entry.id=null;
-      window.dispatchEvent(new CustomEvent('haysub-library-updated'));
-    }
+    entry.phase='stopped';
     return advance();
   }
 
@@ -203,7 +282,10 @@
     active=entry;
     entry.phase='active';
     entry.changing=true;
+    entry.starting=true;
     updateControls();
+    // Stage the raw file before sending it, so a refresh during upload can retry it.
+    await saveQueue();
     let state;
     try{
       if(entry.id){
@@ -219,8 +301,10 @@
     }catch(error){
       entry.file=null;
       entry.changing=false;
+      entry.starting=false;
       show(entry,error.message,true);
       if(entry.id&&!jobUnavailable(error)){
+        void saveQueue();
         updateControls();
         schedulePoll(entry,3000);
         return;
@@ -237,6 +321,7 @@
   async function changeJob(entry,remove){
     if(remove&&entry.phase==='queued'){
       removeEntry(entry);
+      await saveQueue();
       return;
     }
     if(!entry.id||entry.changing||(active&&active!==entry))return;
@@ -274,27 +359,22 @@
   input.addEventListener('change',()=>{
     if(input.files.length)form.requestSubmit();
   });
-  form.addEventListener('submit',event=>{
+  form.addEventListener('submit',async event=>{
     event.preventDefault();
+    const files=Array.from(input.files);
+    input.value='';
+    await restored;
     const rejected=[];
-    for(const file of input.files){
+    for(const file of files){
       if(!/\.(srt|vtt)$/i.test(file.name)||!file.size||file.size>2*1024*1024)rejected.push(file.name);
       else enqueue(addEntry(file));
     }
-    input.value='';
     selectionError.textContent=rejected.length?`Ընտրիր ոչ դատարկ SRT/VTT ֆայլեր՝ մինչև 2 ՄԲ։ Չեն ավելացվել՝ ${rejected.join(', ')}։`:'';
     selectionError.hidden=rejected.length===0;
     updateControls();
+    await saveQueue();
     return startNext();
   });
 
-  let savedId;
-  try{savedId=sessionStorage.getItem('haysub:file-job');}catch{}
-  if(savedId){
-    active=addEntry(null,savedId);
-    active.phase='active';
-    show(active,'Վերականգնվում է թարգմանության վիճակը…');
-    updateControls();
-    void poll(active);
-  }
+  const restored=restoreQueue();
 })();

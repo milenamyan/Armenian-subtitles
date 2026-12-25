@@ -3,6 +3,14 @@
   'use strict';
   const $=id=>document.getElementById(id),list=$('saved-translations');
   const history=$('translation-library');
+  const savedTime=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium'});
+  function localSavedTime(value){
+    // SQLite's CURRENT_TIMESTAMP is UTC and has no time zone suffix.
+    const timestamp=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value)
+      ?value.replace(' ','T')+'Z':value;
+    const time=Date.parse(timestamp);
+    return Number.isNaN(time)?value??'':savedTime.format(time);
+  }
   $('library-open').addEventListener('click',()=>{
     if(history.open){history.close();return;}
     history.show();
@@ -38,7 +46,7 @@
     for(const item of visible){
       const card=node('article','saved-translation');
       const body=node('div','saved-translation-body'),title=node('h3','',item.title);
-      body.append(title,node('p','hint',`${item.source_filename} · ${item.cue_count} հատված`),node('p','hint',`Պահված է՝ ${item.created} UTC`));
+      body.append(title,node('p','hint',`${item.source_filename} · ${item.cue_count} հատված`),node('p','hint',`Պահված է՝ ${localSavedTime(item.created)}`));
       const actions=node('div','saved-translation-actions');
       const download=node('a','secondary','Ներբեռնել հայերեն SRT');
       download.href='/api/library/'+encodeURIComponent(item.id)+'/download';download.setAttribute('download','');
