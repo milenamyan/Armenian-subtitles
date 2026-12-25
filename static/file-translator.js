@@ -1,22 +1,76 @@
-/* Standalone subtitle upload -> translation job -> UTF-8 Armenian SRT download. */
+/* Process subtitle files in selection order and keep each result available inline. */
 (() => {
   'use strict';
-  const $=id=>document.getElementById(id),form=$('file-translation-form');
-  let identity=null,timer=null,busy=false,notified=null,cancelling=false,completedIdentity=null;
+  const $=id=>document.getElementById(id);
+  const form=$('file-translation-form');
+  const input=$('translate-file');
+  const list=$('file-translation-queue');
+  const template=$('file-translation-row');
+  const selectionError=$('file-selection-error');
+  const entries=new Set();
+  const waiting=[];
+  const endpoint='/api/subtitle-files';
+  let active=null;
+  let timer=null;
+  let pollVersion=0;
   let timingSample=null;
-  const completion=$('file-complete-dialog');
-  function finish(){
-    stop();identity=null;remember(null);notified=null;completedIdentity=null;
-    form.reset();
-    $('file-translation-name').textContent='';$('file-cache-status').textContent='';
-    $('file-translation-progress').hidden=true;$('file-translation-retry').hidden=true;
-    $('file-download').hidden=true;$('file-download').removeAttribute('href');
-    controls(false);show('');completion.close();
-    $('translate-file').focus();
+
+  function show(entry,text,error=false){
+    entry.status.textContent=text;
+    entry.status.classList.toggle('error',error);
   }
-  $('file-complete-ok').addEventListener('click',finish);
-  completion.addEventListener('cancel',event=>{event.preventDefault();finish();});
-  const show=(text,error=false)=>{$('file-translation-status').textContent=text;$('file-translation-status').classList.toggle('error',error);};
+
+  function addEntry(file,id=null){
+    const row=template.content.firstElementChild.cloneNode(true);
+    const entry={row,file,id,phase:'queued',changing:false};
+    for(const name of ['name','cache','progress','status','download','retry','cancel','remove']){
+      entry[name]=row.querySelector(`[data-file-${name}]`);
+    }
+    entry.name.textContent=file?.name||'';
+    entry.retry.addEventListener('click',()=>{
+      if(entry.phase!=='stopped'||!entry.id||entry.changing)return;
+      list.append(row);
+      enqueue(entry);
+      updateControls();
+      return startNext();
+    });
+    entry.cancel.addEventListener('click',()=>changeJob(entry,false));
+    entry.remove.addEventListener('click',()=>changeJob(entry,true));
+    entries.add(entry);
+    list.append(row);
+    list.hidden=false;
+    return entry;
+  }
+
+  function enqueue(entry){
+    entry.phase='queued';
+    waiting.push(entry);
+    show(entry,'Սպասում է հերթին։');
+  }
+
+  function updateControls(){
+    for(const entry of entries){
+      const queued=entry.phase==='queued';
+      const running=entry.phase==='active'&&Boolean(entry.id);
+      const stopped=entry.phase==='stopped'&&Boolean(entry.id);
+      entry.cancel.hidden=!running;
+      entry.cancel.disabled=entry.changing;
+      entry.retry.hidden=!stopped;
+      entry.retry.disabled=entry.changing;
+      entry.remove.hidden=!queued&&!running&&!stopped;
+      entry.remove.disabled=entry.changing||(stopped&&Boolean(active)&&entry!==active);
+      entry.remove.textContent=queued?'Հեռացնել հերթից':'Կանգնեցնել և հեռացնել գործընթացը';
+    }
+  }
+
+  function removeEntry(entry){
+    const index=waiting.indexOf(entry);
+    if(index!==-1)waiting.splice(index,1);
+    entries.delete(entry);
+    entry.row.remove();
+    list.hidden=entries.size===0;
+  }
+
   async function request(url,options){
     const response=await fetch(url,options);
     if(!response.ok){
@@ -27,7 +81,7 @@
     return response.json();
   }
   function remember(id){try{if(id)sessionStorage.setItem('haysub:file-job',id);else sessionStorage.removeItem('haysub:file-job');}catch{}}
-  function controls(running){busy=running;$('translate-file-submit').disabled=running;$('translate-file').disabled=running;$('file-translation-remove').hidden=!identity;$('file-translation-remove').disabled=cancelling;$('file-translation-cancel').hidden=!running||!identity;$('file-translation-cancel').disabled=cancelling;}
+
   function remainingTime(state){
     if(!state.running){timingSample=null;return '';}
     const now=Date.now();
@@ -50,100 +104,197 @@
     const duration=minutes<60?`${minutes} րոպե`:`${Math.floor(minutes/60)} ժամ${minutes%60?` ${minutes%60} րոպե`:''}`;
     return ` · Մոտավոր մնացել է՝ ${duration}`;
   }
-  function render(state){
-    $('file-translation-name').textContent=state.filename;
+  function render(entry,state){
+    if(!entry.name.textContent)entry.name.textContent=state.filename;
     const restored=state.restored_cues||0;
-    $('file-cache-status').textContent=restored?`Պահված աշխատանքից վերականգնվել է ${restored} / ${state.total} հատված։`+(state.compatible_cache_cues?` Դրանցից ${state.compatible_cache_cues}-ը՝ ստուգված նախորդ տարբերակի քեշից։`:''):'Այս ֆայլի համար համընկնող պահված թարգմանություն դեռ չի գտնվել։';
-    $('file-translation-progress').max=state.total;
-    $('file-translation-progress').value=state.completed;
-    $('file-translation-progress').hidden=false;
-    $('file-download').hidden=!state.ready;
+    entry.cache.textContent=restored?`Պահված աշխատանքից վերականգնվել է ${restored} / ${state.total} հատված։`+(state.compatible_cache_cues?` Դրանցից ${state.compatible_cache_cues}-ը՝ ստուգված նախորդ տարբերակի քեշից։`:''):'Այս ֆայլի համար համընկնող պահված թարգմանություն դեռ չի գտնվել։';
+    entry.cache.hidden=false;
+    entry.progress.max=state.total;
+    entry.progress.value=state.completed;
+    entry.progress.hidden=false;
     if(state.ready){
-      $('file-download').href=state.download_url;
-      if(notified!==state.id&&typeof window!=='undefined'&&typeof CustomEvent!=='undefined'){
-        notified=state.id;window.dispatchEvent(new CustomEvent('haysub-library-updated'));
-      }
+      entry.download.href=state.download_url;
+      entry.download.setAttribute('aria-label',`Ներբեռնել հայերեն SRT՝ ${entry.name.textContent}`);
+      entry.download.hidden=false;
+      show(entry,`Պատրաստ է՝ ${state.total} հատված։ Պահված է թարգմանությունների պատմության մեջ։`);
     }
-    else $('file-download').removeAttribute('href');
-    const cancelled=state.phase==='cancelled'&&!state.ready;
-    $('file-translation-retry').hidden=!state.error&&!cancelled;
-    controls(state.running);
-    if(cancelled)show(`Թարգմանությունը չեղարկված է։ Պահպանված է ${state.completed} / ${state.total} հատված։ Շարունակելու համար սեղմիր «Կրկնել թարգմանությունը»։`);
-    else if(state.error)show(`${state.completed} / ${state.total} հատված պատրաստ է։ ${state.error}`,true);
+    else if(state.phase==='cancelled')show(entry,`Թարգմանությունը չեղարկված է։ Պահպանված է ${state.completed} / ${state.total} հատված։`);
+    else if(state.error)show(entry,`${state.completed} / ${state.total} հատված պատրաստ է։ ${state.error}`,true);
     else if(state.phase==='retrying'){
       const reason=state.retry_reason==='rate_limit'?'Gemini-ն սահմանափակել է հարցումները։':'Gemini ծառայությունը ժամանակավորապես անհասանելի է։';
-      show(`${state.completed} / ${state.total} հատված պատրաստ է։ ${reason} Ավտոմատ կրկին կփորձենք ${state.retry_after_seconds??30} վայրկյանից։ Պատրաստ թարգմանությունները պահպանված են։`);
+      show(entry,`${state.completed} / ${state.total} հատված պատրաստ է։ ${reason} Ավտոմատ կրկին կփորձենք ${state.retry_after_seconds??30} վայրկյանից։ Պատրաստ թարգմանությունները պահպանված են։`);
     }
-    else if(state.ready)show(`Պատրաստ է՝ ${state.total} հատված։ Թարգմանությունը պահված է ներքևի ցանկում։ Կարող ես ներբեռնել հայերեն SRT ֆայլը։`);
-    else {
+    else if(state.running){
       const chunk=state.active_chunk?` · ${state.active_chunk.first}–${state.active_chunk.last} · ${state.elapsed} վրկ`:'';
-      show(`Թարգմանվում է՝ ${state.completed} / ${state.total} հատված${chunk}${remainingTime(state)}`);
+      show(entry,`Թարգմանվում է՝ ${state.completed} / ${state.total} հատված${chunk}${remainingTime(state)}`);
     }
-    if(state.ready&&completedIdentity!==state.id){
-      completedIdentity=state.id;
-      completion.showModal();
-      $('file-complete-ok').focus();
-    }
+    else show(entry,`Թարգմանությունը կանգ է առել։ Պահպանված է ${state.completed} / ${state.total} հատված։`);
   }
-  function stop(){if(timer!==null)clearTimeout(timer);timer=null;}
-  async function poll(){
-    stop();if(!identity)return;
-    const pollingIdentity=identity;
+
+  function stopPolling(){
+    clearTimeout(timer);
+    timer=null;
+    pollVersion++;
+  }
+
+  function advance(){
+    stopPolling();
+    active=null;
+    timingSample=null;
+    remember(null);
+    updateControls();
+    return startNext();
+  }
+
+  function schedulePoll(entry,delay=1000){
+    timer=setTimeout(()=>poll(entry),delay);
+  }
+
+  function jobUnavailable(error){
+    return error.status===404||error.status===409;
+  }
+
+  function receive(entry,state){
+    entry.id=state.id;
+    // Uploads with the same content can reuse a previous server job.
+    for(const previous of entries){
+      if(previous!==entry&&previous.phase==='stopped'&&previous.id===entry.id)previous.id=null;
+    }
+    render(entry,state);
+    if(state.running){
+      remember(entry.id);
+      updateControls();
+      schedulePoll(entry);
+      return;
+    }
+    entry.phase=state.ready?'done':'stopped';
+    if(state.ready){
+      entry.id=null;
+      window.dispatchEvent(new CustomEvent('haysub-library-updated'));
+    }
+    return advance();
+  }
+
+  async function poll(entry){
+    if(active!==entry||entry.changing)return;
+    const version=pollVersion;
+    let state;
     try{
-      const state=await request('/api/subtitle-files/'+identity);if(cancelling||identity!==pollingIdentity)return;render(state);
-      if(state.running)timer=setTimeout(poll,1000);
+      state=await request(`${endpoint}/${entry.id}`);
     }catch(error){
-      if(cancelling||identity!==pollingIdentity)return;
-      if(error.status===404){identity=null;remember(null);}
-      controls(false);$('file-translation-retry').hidden=!identity;show(error.message,true);
+      if(active!==entry||version!==pollVersion)return;
+      if(jobUnavailable(error)){
+        entry.id=null;
+        entry.phase='stopped';
+        show(entry,error.message,true);
+        return advance();
+      }
+      // A failed status request does not tell us whether the server has stopped.
+      show(entry,`${error.message} Վիճակը նորից կստուգվի։`,true);
+      schedulePoll(entry,3000);
+      return;
     }
+    if(active===entry&&version===pollVersion)return receive(entry,state);
   }
-  $('translate-file').addEventListener('change',()=>{if(!busy&&$('translate-file').files[0])form.requestSubmit();});
-  form.addEventListener('submit',async event=>{
-    event.preventDefault();if(busy)return;
-    const file=$('translate-file').files[0];
-    if(!file){show('Նախ ընտրիր SRT կամ VTT ֆայլ։',true);return;}
-    if(!/\.(srt|vtt)$/i.test(file.name)||!file.size||file.size>2*1024*1024){show('Ընտրիր ոչ դատարկ SRT/VTT ֆայլ՝ մինչև 2 ՄԲ։',true);return;}
-    stop();identity=null;remember(null);completedIdentity=null;controls(true);
-    $('file-download').hidden=true;$('file-download').removeAttribute('href');
-    $('file-translation-retry').hidden=true;$('file-translation-progress').hidden=true;
-    $('file-cache-status').textContent='Ստուգվում են պահված թարգմանությունները…';
-    show('Ֆայլը վերբեռնվում է․ ստուգվում են քեշն ու պահված առաջընթացը…');
+
+  async function startNext(){
+    if(active||!waiting.length)return;
+    const entry=waiting.shift();
+    active=entry;
+    entry.phase='active';
+    entry.changing=true;
+    updateControls();
+    let state;
     try{
-      const data=new FormData();data.append('subtitles',file);
-      const state=await request('/api/subtitle-files',{method:'POST',body:data});
-      identity=state.id;remember(identity);render(state);
-      if(state.running)timer=setTimeout(poll,1000);
-    }catch(error){controls(false);show(error.message,true);}
-  });
-  $('file-translation-retry').addEventListener('click',async()=>{
-    if(!identity||busy)return;stop();controls(true);$('file-translation-retry').hidden=true;
-    try{render(await request(`/api/subtitle-files/${identity}/retry`,{method:'POST'}));await poll();}
-    catch(error){controls(false);$('file-translation-retry').hidden=false;show(error.message,true);}
-  });
-  $('file-translation-cancel').addEventListener('click',async()=>{
-    if(!identity||!busy||cancelling)return;
-    cancelling=true;stop();controls(true);
-    show('Թարգմանությունը չեղարկվում է…');
+      if(entry.id){
+        show(entry,'Թարգմանությունը վերսկսվում է…');
+        remember(entry.id);
+        state=await request(`${endpoint}/${entry.id}/retry`,{method:'POST'});
+      }else{
+        show(entry,'Ֆայլը վերբեռնվում է․ ստուգվում են քեշն ու պահված առաջընթացը…');
+        const data=new FormData();
+        data.append('subtitles',entry.file);
+        state=await request(endpoint,{method:'POST',body:data});
+      }
+    }catch(error){
+      entry.file=null;
+      entry.changing=false;
+      show(entry,error.message,true);
+      if(entry.id&&!jobUnavailable(error)){
+        updateControls();
+        schedulePoll(entry,3000);
+        return;
+      }
+      entry.id=null;
+      entry.phase='stopped';
+      return advance();
+    }
+    entry.file=null;
+    entry.changing=false;
+    return receive(entry,state);
+  }
+
+  async function changeJob(entry,remove){
+    if(remove&&entry.phase==='queued'){
+      removeEntry(entry);
+      return;
+    }
+    if(!entry.id||entry.changing||(active&&active!==entry))return;
+    const wasActive=active===entry;
+    active=entry;
+    entry.changing=true;
+    stopPolling();
+    updateControls();
+    show(entry,remove?'Գործընթացը կանգնեցվում և հեռացվում է…':'Թարգմանությունը չեղարկվում է…');
+    const url=`${endpoint}/${entry.id}`;
     try{
-      await request(`/api/subtitle-files/${identity}/cancel`,{method:'POST'});
-    }catch(error){show(error.message,true);}
-    finally{cancelling=false;await poll();}
+      if(remove)await request(url,{method:'DELETE'});
+      else await request(`${url}/cancel`,{method:'POST'});
+    }catch(error){
+      entry.changing=false;
+      if(remove&&error.status===404){
+        removeEntry(entry);
+        return advance();
+      }
+      show(entry,error.message,true);
+      if(!wasActive)return advance();
+      updateControls();
+      schedulePoll(entry,3000);
+      return;
+    }
+    entry.changing=false;
+    if(remove){
+      removeEntry(entry);
+      return advance();
+    }
+    updateControls();
+    return poll(entry);
+  }
+
+  input.addEventListener('change',()=>{
+    if(input.files.length)form.requestSubmit();
   });
-  $('file-translation-remove').addEventListener('click',async()=>{
-    if(!identity||cancelling)return;
-    cancelling=true;stop();controls(busy);
-    show('Գործընթացը կանգնեցվում և հեռացվում է…');
-    try{
-      await request(`/api/subtitle-files/${identity}`,{method:'DELETE'});
-      identity=null;remember(null);notified=null;form.reset();
-      $('file-translation-name').textContent='';$('file-cache-status').textContent='';
-      $('file-translation-progress').hidden=true;$('file-translation-retry').hidden=true;
-      $('file-download').hidden=true;$('file-download').removeAttribute('href');
-      show('Գործընթացը հեռացված է։ Պահված աշխատանքը պահպանված է տեղական bin պանակում։');
-    }catch(error){show(error.message,true);}
-    finally{cancelling=false;controls(false);if(identity)void poll();}
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    const rejected=[];
+    for(const file of input.files){
+      if(!/\.(srt|vtt)$/i.test(file.name)||!file.size||file.size>2*1024*1024)rejected.push(file.name);
+      else enqueue(addEntry(file));
+    }
+    input.value='';
+    selectionError.textContent=rejected.length?`Ընտրիր ոչ դատարկ SRT/VTT ֆայլեր՝ մինչև 2 ՄԲ։ Չեն ավելացվել՝ ${rejected.join(', ')}։`:'';
+    selectionError.hidden=rejected.length===0;
+    updateControls();
+    return startNext();
   });
-  try{identity=sessionStorage.getItem('haysub:file-job');}catch{}
-  if(identity){controls(true);void poll();}
+
+  let savedId;
+  try{savedId=sessionStorage.getItem('haysub:file-job');}catch{}
+  if(savedId){
+    active=addEntry(null,savedId);
+    active.phase='active';
+    show(active,'Վերականգնվում է թարգմանության վիճակը…');
+    updateControls();
+    void poll(active);
+  }
 })();

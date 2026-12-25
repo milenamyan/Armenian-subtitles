@@ -3,24 +3,28 @@
 <body><header><a class="brand" href="/">հ<span>HaySub</span></a><span class="local">● ՏԵՂԱԿԱՆ ԱՇԽԱՏԱՆՔԱՅԻՆ ՏԱՐԱԾՔ</span></header>
 <main class="workspace"><section id="file-translator" class="panel file-translator" aria-labelledby="file-translation-title">
 <div class="translation-heading"><h2 id="file-translation-title">Թարգմանիր SRT/VTT ենթագրերը հայերեն</h2></div>
-<p class="hint">Վերբեռնիր անգլերեն կամ ռուսերեն SRT/VTT ֆայլ։ Ստացիր հայերեն SRT՝ նույն ժամանակներով։</p>
+<p class="hint">Ընտրիր մեկ կամ մի քանի SRT/VTT ֆայլ։ Դրանք հերթով կթարգմանվեն հայերեն՝ նույն ժամանակային նշումներով։</p>
 <form id="file-translation-form" class="file-translation-form">
-<label for="translate-file">Ենթագրերի ֆայլ<input id="translate-file" type="file" accept=".srt,.vtt" required></label>
+<label for="translate-file">Ենթագրերի ֆայլեր<input id="translate-file" type="file" accept=".srt,.vtt" aria-describedby="file-translation-help" multiple required></label>
 <button id="translate-file-submit" type="submit" class="primary">Թարգմանել հայերեն <span>→</span></button>
 </form>
-<p id="file-translation-name" class="hint"></p>
-<p id="file-cache-status" class="hint" role="status"></p>
-<progress id="file-translation-progress" value="0" max="1" hidden aria-label="Թարգմանության առաջընթաց"></progress>
-<p id="file-translation-status" class="notice" role="status" aria-live="polite">UTF-8 · մինչև 2 ՄԲ · Ժամանակային նշումները պահպանվում են։</p>
-<div class="file-translation-actions"><button id="file-translation-remove" class="secondary library-delete" type="button" hidden>Կանգնեցնել և հեռացնել գործընթացը</button><button id="file-translation-cancel" class="secondary" type="button" hidden>Չեղարկել թարգմանությունը</button><button id="file-translation-retry" class="secondary" type="button" hidden>Կրկնել թարգմանությունը</button></div>
-<dialog id="file-complete-dialog" class="file-complete-dialog" aria-labelledby="file-complete-title" aria-describedby="file-complete-description">
-<h3 id="file-complete-title">Թարգմանությունն ավարտված է։</h3>
-<p id="file-complete-description">Թարգմանությունը պահված է պատմության մեջ։</p>
-<div class="file-complete-actions">
-<a id="file-download" class="secondary" download hidden>Ներբեռնել հայերեն SRT</a>
-<button id="file-complete-ok" type="button" class="secondary">OK</button>
+<p id="file-translation-help" class="hint">UTF-8 · մինչև 2 ՄԲ յուրաքանչյուր ֆայլի համար</p>
+<p id="file-selection-error" class="notice error" role="status" hidden></p>
+<ul id="file-translation-queue" class="file-translation-queue" aria-label="Թարգմանության հերթ" hidden></ul>
+<template id="file-translation-row">
+<li class="file-translation-row">
+<strong data-file-name></strong>
+<p class="hint" data-file-cache hidden></p>
+<progress data-file-progress value="0" max="1" hidden aria-label="Թարգմանության առաջընթաց"></progress>
+<p class="notice" data-file-status role="status"></p>
+<div class="file-translation-actions">
+<a class="secondary" data-file-download download hidden>Ներբեռնել հայերեն SRT</a>
+<button class="secondary" data-file-retry type="button" hidden>Կրկնել թարգմանությունը</button>
+<button class="secondary" data-file-cancel type="button" hidden>Չեղարկել թարգմանությունը</button>
+<button class="secondary library-delete" data-file-remove type="button" hidden>Հեռացնել</button>
 </div>
-</dialog>
+</li>
+</template>
 <button id="library-open" type="button" class="library-toggle" aria-expanded="false" aria-controls="translation-library"><span class="library-toggle-label"><svg class="library-history-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7"/><path d="M12 7v5l3 2"/></svg>Թարգմանությունների պատմություն</span><span class="library-arrow" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button>
 <dialog id="translation-library" class="panel translation-library" aria-labelledby="library-title">
 <div class="library-heading"><h2 id="library-title">Թարգմանությունների պատմություն</h2></div>
